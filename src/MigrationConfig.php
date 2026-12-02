@@ -14,6 +14,9 @@ class MigrationConfig
 
     private string $migrationsDir;
 
+    /**
+     * @var non-empty-string
+     */
     private string $migrationsTableName;
 
     private string $migrationClassNamespace;
@@ -55,6 +58,10 @@ class MigrationConfig
             throw new LogicException("Template file $templateFilePathToUse is not a file");
         }
 
+        if ($migrationTableName === '') {
+            throw new LogicException('Migration table name must not be empty');
+        }
+
         $this->migrationsDir = $migrationsDir;
         $this->migrationsTableName = $migrationTableName ?? 'migration';
         $this->migrationClassNamespace = $migrationClassNamespace ?? 'Migrations';
@@ -89,6 +96,9 @@ class MigrationConfig
         return $this->migrationClassPrefix;
     }
 
+    /**
+     * @return non-empty-string
+     */
     public function getMigrationTableName(): string
     {
         return $this->migrationsTableName;
