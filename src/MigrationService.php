@@ -5,11 +5,14 @@ namespace ShipMonk\Doctrine\Migration;
 use DateTimeImmutable;
 use DirectoryIterator;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Schema\Column;
+use Doctrine\DBAL\Schema\ColumnEditor;
 use Doctrine\DBAL\Schema\ComparatorConfig;
 use Doctrine\DBAL\Schema\Exception\TableDoesNotExist;
 use Doctrine\DBAL\Schema\PrimaryKeyConstraint;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\DBAL\Schema\Table;
+use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
 use LogicException;
@@ -24,6 +27,7 @@ use function file_put_contents;
 use function implode;
 use function is_string;
 use function ksort;
+use function spl_object_id;
 use function sprintf;
 use function str_replace;
 use function strpos;
@@ -362,23 +366,43 @@ class MigrationService
             return $this->upgradeMigrationTable($existingTable);
         }
 
-        $primaryKey = PrimaryKeyConstraint::editor()
-            ->setUnquotedColumnNames('version', 'phase')
+        $table = Table::editor()
+            ->setUnquotedName($migrationTableName)
+            ->setColumns(
+                $this->createStringColumn('version', 20),
+                $this->createStringColumn('phase', 10),
+                $this->createStringColumn('started_at', 30), // string to support microseconds
+                $this->createStringColumn('finished_at', 30, notNull: false), // nullable: NULL marks an unfinished (interrupted) migration
+            )
+            ->setPrimaryKeyConstraint(
+                PrimaryKeyConstraint::editor()
+                    ->setUnquotedColumnNames('version', 'phase')
+                    ->create(),
+            )
             ->create();
 
-        $schema = new Schema();
-        $table = $schema->createTable($migrationTableName);
-        $table->addColumn('version', 'string', ['length' => 20]);
-        $table->addColumn('phase', 'string', ['length' => 10]);
-        $table->addColumn('started_at', 'string', ['length' => 30]); // string to support microseconds
-        $table->addColumn('finished_at', 'string', ['length' => 30, 'notnull' => false]); // nullable: NULL marks an unfinished (interrupted) migration
-        $table->addPrimaryKeyConstraint($primaryKey);
-
-        foreach ($schema->toSql($this->connection->getDatabasePlatform()) as $sql) {
+        foreach ($this->connection->getDatabasePlatform()->getCreateTableSQL($table) as $sql) {
             $this->connection->executeStatement($sql);
         }
 
         return MigrationTableState::Created;
+    }
+
+    /**
+     * @param non-empty-string $name
+     */
+    private function createStringColumn(
+        string $name,
+        int $length,
+        bool $notNull = true,
+    ): Column
+    {
+        return Column::editor()
+            ->setUnquotedName($name)
+            ->setTypeName(Types::STRING)
+            ->setLength($length)
+            ->setNotNull($notNull)
+            ->create();
     }
 
     /**
@@ -404,8 +428,11 @@ class MigrationService
 
         $schemaManager = $this->connection->createSchemaManager();
 
-        $desiredTable = clone $currentTable;
-        $desiredTable->modifyColumn('finished_at', ['notnull' => false]);
+        $desiredTable = $currentTable->edit()
+            ->modifyColumnByUnquotedName('finished_at', static function (ColumnEditor $editor): void {
+                $editor->setNotNull(false);
+            })
+            ->create();
 
         $comparatorConfig = (new ComparatorConfig())->withReportModifiedIndexes(false);
         $tableDiff = $schemaManager->createComparator($comparatorConfig)->compareTables($currentTable, $desiredTable);
@@ -433,8 +460,7 @@ class MigrationService
         $fromSchema = $schemaManager->introspectSchema();
         $toSchema = $schemaTool->getSchemaFromMetadata($classMetadata);
 
-        $this->excludeTablesFromSchema($fromSchema);
-        $this->excludeTablesFromSchema($toSchema);
+        $toSchema = $this->replaceExcludedTables($fromSchema, $toSchema);
 
         $comparatorConfig = (new ComparatorConfig())->withReportModifiedIndexes(false);
         $schemaComparator = $schemaManager->createComparator($comparatorConfig);
@@ -443,13 +469,44 @@ class MigrationService
         return $platform->getAlterSchemaSQL($schemaDiff);
     }
 
-    private function excludeTablesFromSchema(Schema $schema): void
+    /**
+     * Copies the excluded tables from the introspected schema to the target schema, so the diff ignores them.
+     * Do not rebuild the introspected schema with SchemaEditor: the rebuild loses its list of namespaces.
+     * The comparator then generates CREATE SCHEMA for an existing schema that has no tables.
+     */
+    private function replaceExcludedTables(
+        Schema $fromSchema,
+        Schema $toSchema,
+    ): Schema
     {
-        foreach ($this->config->getExcludedTables() as $table) {
-            if ($schema->hasTable($table)) {
-                $schema->dropTable($table);
+        $editor = $toSchema->edit();
+
+        foreach ($this->findExcludedTables($toSchema) as $table) {
+            $editor->dropTable($table->getObjectName());
+        }
+
+        foreach ($this->findExcludedTables($fromSchema) as $table) {
+            $editor->addTable($table);
+        }
+
+        return $editor->create();
+    }
+
+    /**
+     * @return array<int, Table> each table once, also when the config lists a table twice (e.g. the migration table)
+     */
+    private function findExcludedTables(Schema $schema): array
+    {
+        $tables = [];
+
+        foreach ($this->config->getExcludedTables() as $tableName) {
+            if ($schema->hasTable($tableName)) {
+                $table = $schema->getTable($tableName);
+                $tables[spl_object_id($table)] = $table;
             }
         }
+
+        return $tables;
     }
 
     /**

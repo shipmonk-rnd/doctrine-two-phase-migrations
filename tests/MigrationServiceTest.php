@@ -585,6 +585,12 @@ class MigrationServiceTest extends TestCase
         $service = $this->createMigrationService($entityManager, ['excluded', 'entity']);
 
         self::assertEquals([], $service->generateDiffSqls());
+
+        // existing excluded table that differs from metadata, duplicate names in the config
+        $entityManager->getConnection()->executeStatement('CREATE TABLE entity (id INT)');
+        $service = $this->createMigrationService($entityManager, ['excluded', 'excluded', 'entity', 'entity']);
+
+        self::assertEquals([], $service->generateDiffSqls());
     }
 
     /**
