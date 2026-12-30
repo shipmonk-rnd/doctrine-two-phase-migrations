@@ -2,12 +2,12 @@
 
 namespace ShipMonk\Doctrine\Migration;
 
-use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Result;
-use Doctrine\DBAL\Types\Type;
 
+/**
+ * @phpstan-import-type WrapperParameterTypeArray from Connection
+ */
 class MigrationDefaultExecutor implements MigrationExecutor
 {
 
@@ -22,7 +22,7 @@ class MigrationDefaultExecutor implements MigrationExecutor
 
     /**
      * @param list<mixed>|array<string, mixed> $params
-     * @param array<non-negative-int|string, string|Type|ParameterType|ArrayParameterType> $types
+     * @param WrapperParameterTypeArray $types
      */
     public function executeQuery(
         string $statement,
